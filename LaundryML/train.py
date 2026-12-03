@@ -52,6 +52,7 @@ dec02 = loadSpectrum("data/dec02")
 
 dataset = pd.concat([nov30, dec01, dec02], ignore_index=True)
 
+
 # ADD KNOWN STATES
 # Dryer-only test
 labelPeriod("2026-12-01 02:21:00",
@@ -93,7 +94,38 @@ labelPeriod("2026-12-02 20:13:00",
 labelPeriod("2026-12-02 20:35:00",
             "2026-12-02 21:50:00", "OFF")
 
+# December 1 - Washer only
+labelPeriod("2026-12-01 15:50:00",
+            "2026-12-01 16:12:00", "WASHER")
+
+# December 1 - Dryer only
+labelPeriod("2026-12-01 16:48:00",
+            "2026-12-01 16:49:00", "DRYER")
+
+#Seperate training and testing data
+# Exclude unlabeled observations
+labeledData = dataset[dataset["state"] != "UNKNOWN"].copy()
+
+# Define the separation date
+splitDate = pd.Timestamp("2026-12-02", tz="UTC")
+
+# Separate training and testing observations
+trainData = labeledData[labeledData["time"] < splitDate].copy()
+testData = labeledData[labeledData["time"] >= splitDate].copy()
+
+print("\nTraining data:")
+print(trainData["state"].value_counts())
+
+print("\nTesting data:")
+print(testData["state"].value_counts())
+
+
 print(dataset["state"].value_counts())
 print(dataset.groupby("state")["band_80_85"].describe())
+
+print(pd.crosstab(
+    dataset["time"].dt.date,
+    dataset["state"]
+))
 
 ### BEGIN LEARNING
