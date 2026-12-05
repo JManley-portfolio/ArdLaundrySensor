@@ -1,5 +1,14 @@
 import pandas as pd
 from pathlib import Path
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.metrics import accuracy_score
+from sklearn.metrics import classification_report
+import joblib
+from sklearn.metrics import confusion_matrix
+from sklearn.metrics import ConfusionMatrixDisplay
+import matplotlib.pyplot as plt
+
+retrainModel = False
 
 ## FUNCTIONS
 # LABEL KNOWN STATE PERIODS
@@ -113,6 +122,8 @@ splitDate = pd.Timestamp("2026-12-02", tz="UTC")
 trainData = labeledData[labeledData["time"] < splitDate].copy()
 testData = labeledData[labeledData["time"] >= splitDate].copy()
 
+# Verification of data labelling and split
+"""
 print("\nTraining data:")
 print(trainData["state"].value_counts())
 
@@ -126,6 +137,115 @@ print(dataset.groupby("state")["band_80_85"].describe())
 print(pd.crosstab(
     dataset["time"].dt.date,
     dataset["state"]
-))
+)) """
 
 ### BEGIN LEARNING
+# set path to save trained model
+modelDir = Path(__file__).resolve().parent / "models"
+modelDir.mkdir(exist_ok=True)
+
+modelPath = modelDir / "laundryModel.joblib"
+
+# 20 frequency bands and RMS as input for model
+features = [f"band_{i}_{i+5}" for i in range(0, 100, 5)]
+features.append("spectralRMS")
+# Training model
+X_train = trainData[features]
+y_train = trainData["state"]
+
+# Testing model
+X_test = testData[features]
+y_test = testData["state"]
+
+# if no model or if retraining create new model parameters, train and save
+if retrainModel or not modelPath.exists():
+    model = DecisionTreeClassifier(
+        max_depth=5,
+        class_weight="balanced",
+        random_state=42
+    )
+
+    model.fit(X_train, y_train)
+
+    joblib.dump(model, modelPath)
+    print("New model trained and saved")
+
+else: #else use existing model
+    model = joblib.load(modelPath)
+    print("Existing model loaded")
+
+# Load predictions
+predictions = model.predict(X_test)
+
+# Print a prediction to check
+print(X_test.iloc[0])
+print("Actual state:", y_test.iloc[0])
+print("Predicted state:", predictions[0])
+
+# calculate prediction accuracy with testing data
+accuracy = accuracy_score(y_test, predictions)
+
+print(f"Model accuracy: {accuracy * 100:.2f}%")
+
+print(classification_report(y_test, predictions))
+
+"""
+labels = ["OFF", "DRYER", "WASHER", "BOTH"]
+
+matrix = confusion_matrix(
+    y_test,
+    predictions,
+    labels=labels
+)
+
+print(matrix)
+
+ConfusionMatrixDisplay(
+    confusion_matrix=matrix,
+    display_labels=labels
+).plot(cmap="Blues")
+
+plt.title("Laundry Detection - Confusion Matrix")
+plt.show()"""
+results = testData.copy()
+results["predicted"] = predictions
+
+results = results.sort_values("time")
+
+stateMap = {
+    "OFF": 0,
+    "DRYER": 1,
+    "WASHER": 2,
+    "BOTH": 3
+}
+
+plt.figure(figsize=(16, 6))
+
+plt.scatter(
+    results["time"],
+    results["state"].map(stateMap),
+    label="Actual",
+    s=12,
+    alpha=0.6
+)
+
+plt.scatter(
+    results["time"],
+    results["predicted"].map(stateMap) + 0.15,
+    label="Predicted",
+    s=8,
+    alpha=0.6
+)
+
+plt.yticks(
+    [0, 1, 2, 3],
+    ["OFF", "DRYER", "WASHER", "BOTH"]
+)
+
+plt.xlabel("Time (UTC)")
+plt.ylabel("Machine state")
+plt.title("Actual vs Predicted Machine State")
+plt.legend()
+plt.grid(alpha=0.3)
+plt.tight_layout()
+plt.show()
