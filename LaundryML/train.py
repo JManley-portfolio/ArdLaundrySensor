@@ -4,13 +4,17 @@ from sklearn.tree import DecisionTreeClassifier
 from sklearn.metrics import accuracy_score
 from sklearn.metrics import classification_report
 import joblib
+from datetime import datetime
 from sklearn.metrics import confusion_matrix
 from sklearn.metrics import ConfusionMatrixDisplay
 import matplotlib.pyplot as plt
 
-retrainModel = False
 
-## FUNCTIONS
+# CONFIGURATION
+retrainModel = True
+
+
+# FUNCTIONS
 # LABEL KNOWN STATE PERIODS
 def labelPeriod(start, end, state):
     start = pd.Timestamp(start, tz="UTC")
@@ -21,6 +25,8 @@ def labelPeriod(start, end, state):
         (dataset["time"] < end),
         "state"
     ] = state
+
+
 # GRAB DATA
 def loadSpectrum(dataFolder):
     dataFolder = Path(dataFolder)
@@ -54,12 +60,14 @@ def loadSpectrum(dataFolder):
 
     return dataset
 
-# load data and combine
+
+# LOAD AND COMBINE DATA
 nov30 = loadSpectrum("data/nov30")
 dec01 = loadSpectrum("data/dec01")
 dec02 = loadSpectrum("data/dec02")
+unknownDates = loadSpectrum("data/unknownDate")
 
-dataset = pd.concat([nov30, dec01, dec02], ignore_index=True)
+dataset = pd.concat([nov30, dec01, dec02, unknownDates], ignore_index=True)
 
 
 # ADD KNOWN STATES
@@ -111,35 +119,49 @@ labelPeriod("2026-12-01 15:50:00",
 labelPeriod("2026-12-01 16:48:00",
             "2026-12-01 16:49:00", "DRYER")
 
-#Seperate training and testing data
-# Exclude unlabeled observations
+# CONFIRMED WASHER CYCLES
+
+# Dec 6 - Detailed observed cycle
+labelPeriod("2026-12-06 16:00:00", "2026-12-06 17:02:30", "WASHER")
+
+# Dec 10 - Morning
+labelPeriod("2026-12-10 14:37:00", "2026-12-10 15:31:40", "WASHER")
+
+# Dec 10 - Evening
+labelPeriod("2026-12-10 22:01:00", "2026-12-10 22:52:40", "WASHER")
+
+
+# HIGH CONFIDENCE INFERRED WASHER CYCLES
+
+# Dec 5
+labelPeriod("2026-12-05 16:37:00", "2026-12-05 17:44:00", "WASHER")
+
+# Dec 7
+labelPeriod("2026-12-07 16:16:00", "2026-12-07 17:04:30", "WASHER")
+
+
+# INFERRED DRYER CYCLES
+
+# Dec 5
+labelPeriod("2026-12-06 00:45:44", "2026-12-06 01:39:00", "DRYER")
+
+# Dec 7
+labelPeriod("2026-12-07 18:25:45", "2026-12-07 20:35:00", "DRYER")
+
+# Dec 10
+labelPeriod("2026-12-10 15:45:24", "2026-12-10 17:01:47", "DRYER")
+
+
+# TRAINING AND TESTING SPLIT
 labeledData = dataset[dataset["state"] != "UNKNOWN"].copy()
+testDates = ["2026-12-02", "2026-12-10"]
+testMask = labeledData["time"].dt.strftime("%Y-%m-%d").isin(testDates)
 
-# Define the separation date
-splitDate = pd.Timestamp("2026-12-02", tz="UTC")
-
-# Separate training and testing observations
-trainData = labeledData[labeledData["time"] < splitDate].copy()
-testData = labeledData[labeledData["time"] >= splitDate].copy()
-
-# Verification of data labelling and split
-"""
-print("\nTraining data:")
-print(trainData["state"].value_counts())
-
-print("\nTesting data:")
-print(testData["state"].value_counts())
+trainData = labeledData[~testMask].copy()
+testData = labeledData[testMask].copy()
 
 
-print(dataset["state"].value_counts())
-print(dataset.groupby("state")["band_80_85"].describe())
-
-print(pd.crosstab(
-    dataset["time"].dt.date,
-    dataset["state"]
-)) """
-
-### BEGIN LEARNING
+# MODEL CONFIGURATION AND TRAINING
 # set path to save trained model
 modelDir = Path(__file__).resolve().parent / "models"
 modelDir.mkdir(exist_ok=True)
@@ -166,21 +188,24 @@ if retrainModel or not modelPath.exists():
     )
 
     model.fit(X_train, y_train)
+    # Archive existing model before overwriting
+    if modelPath.exists():
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        archivePath = modelDir / f"laundryModel_{timestamp}.joblib"
+        archivePath.write_bytes(modelPath.read_bytes())
+        print(f"Previous model archived: {archivePath.name}")
 
+    # Save new model
     joblib.dump(model, modelPath)
     print("New model trained and saved")
 
-else: #else use existing model
+else:
     model = joblib.load(modelPath)
     print("Existing model loaded")
 
-# Load predictions
-predictions = model.predict(X_test)
 
-# Print a prediction to check
-print(X_test.iloc[0])
-print("Actual state:", y_test.iloc[0])
-print("Predicted state:", predictions[0])
+# MODEL EVALUATION
+predictions = model.predict(X_test)
 
 # calculate prediction accuracy with testing data
 accuracy = accuracy_score(y_test, predictions)
@@ -189,7 +214,8 @@ print(f"Model accuracy: {accuracy * 100:.2f}%")
 
 print(classification_report(y_test, predictions))
 
-"""
+# Confusion Matrix for Model
+
 labels = ["OFF", "DRYER", "WASHER", "BOTH"]
 
 matrix = confusion_matrix(
@@ -206,12 +232,15 @@ ConfusionMatrixDisplay(
 ).plot(cmap="Blues")
 
 plt.title("Laundry Detection - Confusion Matrix")
-plt.show()"""
+
+
+# ACTUAL VS. PREDICTED MACHINE STATE
 results = testData.copy()
 results["predicted"] = predictions
 
 results = results.sort_values("time")
 
+# Map states and visualize predictions vs actual
 stateMap = {
     "OFF": 0,
     "DRYER": 1,
