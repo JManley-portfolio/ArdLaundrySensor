@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 
 
 # CONFIGURATION
-retrainModel = True
+retrainModel = False
 
 
 # FUNCTIONS
