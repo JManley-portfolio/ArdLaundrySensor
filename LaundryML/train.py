@@ -182,7 +182,7 @@ y_test = testData["state"]
 # if no model or if retraining create new model parameters, train and save
 if retrainModel or not modelPath.exists():
     model = DecisionTreeClassifier(
-        max_depth=5,
+        max_depth=10,
         class_weight="balanced",
         random_state=42
     )
@@ -240,6 +240,59 @@ results["predicted"] = predictions
 
 results = results.sort_values("time")
 
+# MODEL DIAGNOSTICS
+results["correct"] = results["state"] == results["predicted"]
+results["date"] = results["time"].dt.strftime("%Y-%m-%d")
+
+print("\nTraining accuracy:")
+print(model.score(X_train, y_train) * 100)
+
+print("\nAccuracy by date:")
+print(results.groupby("date")["correct"].mean() * 100)
+
+print("\nAccuracy by date and state:")
+print(
+    results.groupby(["date", "state"])["correct"]
+    .agg(["count", "mean"])
+    .assign(mean=lambda x: x["mean"] * 100)
+    .round(2)
+)
+
+print("\nSpectral RMS by actual and predicted state:")
+
+print(
+    results.groupby(["state", "predicted"])["spectralRMS"]
+    .describe()
+    .round(6)
+)
+
+plt.figure(figsize=(10, 6))
+
+for actual, predicted in [
+    ("OFF", "OFF"),
+    ("WASHER", "WASHER"),
+    ("WASHER", "OFF"),
+    ("OFF", "WASHER")
+]:
+    group = results[
+        (results["state"] == actual) &
+        (results["predicted"] == predicted)
+    ]
+
+    plt.hist(
+        group["spectralRMS"],
+        bins=40,
+        alpha=0.4,
+        density=True,
+        label=f"{actual} -> {predicted}"
+    )
+
+plt.xlabel("Spectral RMS")
+plt.ylabel("Density")
+plt.title("Washer Classification Errors")
+plt.legend()
+plt.grid(alpha=0.3)
+"""
 # Map states and visualize predictions vs actual
 stateMap = {
     "OFF": 0,
@@ -278,3 +331,4 @@ plt.legend()
 plt.grid(alpha=0.3)
 plt.tight_layout()
 plt.show()
+"""
