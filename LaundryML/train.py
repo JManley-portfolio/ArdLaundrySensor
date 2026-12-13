@@ -46,6 +46,10 @@ def loadSpectrum(dataFolder):
     bands = df["value"].str.split(",", expand=True)
     # convert to numeric data
     bands = bands.apply(pd.to_numeric, errors="coerce")
+    print(
+        f"Invalid spectrum rows in {dataFolder}: "
+        f"{bands.isna().any(axis=1).sum()}"
+    )
     # identify columns by hertz range
     bands.columns = [
         f"band_{i * 5}_{(i + 1) * 5}"
@@ -72,6 +76,12 @@ dec02 = loadSpectrum("data/dec02")
 unknownDates = loadSpectrum("data/unknownDate")
 
 dataset = pd.concat([nov30, dec01, dec02, unknownDates], ignore_index=True)
+print(f"Total samples: {len(dataset)}")
+
+print(
+    f"Duplicate timestamps: "
+    f"{dataset['time'].duplicated().sum()}"
+)
 
 
 # ADD KNOWN STATES
@@ -417,26 +427,37 @@ results = testData.copy()
 results["predicted"] = predictions
 
 results = results.sort_values("time")
+results["smoothed"] = smoothedTest["smoothedPrediction"]
+# MODEL DIAGNOSTICS ****************************************************************************
 
-# MODEL DIAGNOSTICS *****************************************************************************
-results["correct"] = results["state"] == results["predicted"]
+results["correct"] = (
+    results["state"] == results["predicted"]
+)
+
+results["smoothedCorrect"] = (
+    results["state"] == results["smoothed"]
+)
+
 results["date"] = results["time"].dt.strftime("%Y-%m-%d")
 
 print("\nTraining accuracy:")
 print(model.score(X_train, y_train) * 100)
 
 print("\nAccuracy by date:")
-print(results.groupby("date")["correct"].mean() * 100)
+print(
+    (results.groupby("date")[
+        ["correct", "smoothedCorrect"]
+    ].mean() * 100).round(2)
+)
 
 print("\nAccuracy by date and state:")
 print(
-    results.groupby(["date", "state"])["correct"]
-    .agg(["count", "mean"])
-    .assign(mean=lambda x: x["mean"] * 100)
-    .round(2)
+    (results.groupby(["date", "state"])[
+        ["correct", "smoothedCorrect"]
+    ].mean() * 100).round(2)
 )
 
-print("\nSpectral RMS by actual and predicted state:")
+print("\nSpectral RMS by actual and RAW predicted state:")
 
 print(
     results.groupby(["state", "predicted"])["spectralRMS"]
@@ -452,9 +473,6 @@ for actual, predicted in [
     ("WASHER", "OFF"),
     ("OFF", "WASHER")
 ]:
-    plt.xlim(0.003, 0.008)
-    plt.xlabel("Spectral RMS")
-    plt.ylabel("Sample count")
 
     group = results[
         (results["state"] == actual) &
@@ -469,15 +487,15 @@ for actual, predicted in [
         label=f"{actual} -> {predicted}"
     )
 
+plt.xlim(0.003, 0.008)
 plt.xlabel("Spectral RMS")
-plt.ylabel("Density")
+plt.ylabel("Sample count")
 plt.title("Washer Classification Errors")
 plt.legend()
 plt.grid(alpha=0.3)
 
 
 # Map states and visualize predictions vs actual ******************************************************************
-results["smoothed"] = smoothedTest["smoothedPrediction"]
 stateMap = {
     "OFF": 0,
     "DRYER": 1,
