@@ -1,4 +1,5 @@
 import pandas as pd
+import numpy as np
 from pathlib import Path
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.metrics import accuracy_score
@@ -12,6 +13,9 @@ import matplotlib.pyplot as plt
 
 # CONFIGURATION
 retrainModel = False
+# Washer rolling detection config
+washerWindow = "300s"
+washerThreshold = 0.25
 
 
 # FUNCTIONS
@@ -204,7 +208,7 @@ else:
     print("Existing model loaded")
 
 
-# MODEL EVALUATION
+# MODEL EVALUATION******************************************************************************
 predictions = model.predict(X_test)
 
 # calculate prediction accuracy with testing data
@@ -212,10 +216,184 @@ accuracy = accuracy_score(y_test, predictions)
 
 print(f"Model accuracy: {accuracy * 100:.2f}%")
 
-print(classification_report(y_test, predictions))
+#print(classification_report(y_test, predictions))
 
-# Confusion Matrix for Model
 
+
+# INDEPENDENT MACHINE DETECTION*****************************************************************
+actualWasher = y_test.isin(["WASHER", "BOTH"])
+actualDryer = y_test.isin(["DRYER", "BOTH"])
+
+predictedWasher = pd.Series(predictions).isin(["WASHER", "BOTH"])
+predictedDryer = pd.Series(predictions).isin(["DRYER", "BOTH"])
+
+washerAccuracy = accuracy_score(actualWasher, predictedWasher)
+dryerAccuracy = accuracy_score(actualDryer, predictedDryer)
+
+print(f"\nWasher detection: {washerAccuracy * 100:.2f}%")
+print(f"Dryer detection: {dryerAccuracy * 100:.2f}%")
+
+
+# TEMPORAL SMOOTHING***************************************************8
+continuous = dataset[
+    dataset["time"].dt.strftime("%Y-%m-%d").isin(testDates)
+].copy()
+
+continuous = continuous.sort_values("time")
+
+continuous["rawPrediction"] = model.predict(
+    continuous[features]
+)
+
+continuous["washerRaw"] = continuous["rawPrediction"].isin(
+    ["WASHER", "BOTH"]
+)
+
+continuous["dryerRaw"] = continuous["rawPrediction"].isin(
+    ["DRYER", "BOTH"]
+)
+
+# Separate periods with missing sensor data
+continuous["segment"] = (
+    continuous["time"].diff() > pd.Timedelta("60s")
+).cumsum()
+
+# Calculate rolling washer detection
+continuous["washerScore"] = 0.0
+
+for _, group in continuous.groupby("segment"):
+
+    rollingScore = (
+        group.set_index("time")["washerRaw"]
+        .rolling(washerWindow, min_periods=1)
+        .mean()
+    )
+
+    continuous.loc[group.index, "washerScore"] = (
+        rollingScore.to_numpy()
+    )
+
+continuous["washerSmoothed"] = (
+    continuous["washerScore"] >= washerThreshold
+)
+
+# EVALUATE TEMPORAL SMOOTHING***************************************************
+smoothedTest = continuous[
+    continuous["state"] != "UNKNOWN"
+].copy()
+
+actualWasher = smoothedTest["state"].isin(
+    ["WASHER", "BOTH"]
+)
+
+rawAccuracy = accuracy_score(
+    actualWasher,
+    smoothedTest["washerRaw"]
+)
+
+smoothedAccuracy = accuracy_score(
+    actualWasher,
+    smoothedTest["washerSmoothed"]
+)
+
+print("\nTEMPORAL SMOOTHING RESULTS")
+
+print(f"Raw washer accuracy: {rawAccuracy * 100:.2f}%")
+
+print(f"Smoothed washer accuracy: {smoothedAccuracy * 100:.2f}%")
+
+print(f"Improvement: {(smoothedAccuracy - rawAccuracy) * 100:.2f} percentage points")
+
+
+# COMBINED SMOOTHED MACHINE STATE*********************************************************
+smoothedTest["smoothedPrediction"] = "OFF"
+
+smoothedTest.loc[
+    smoothedTest["washerSmoothed"],
+    "smoothedPrediction"
+] = "WASHER"
+
+smoothedTest.loc[
+    smoothedTest["dryerRaw"],
+    "smoothedPrediction"
+] = "DRYER"
+
+smoothedTest.loc[
+    smoothedTest["washerSmoothed"] &
+    smoothedTest["dryerRaw"],
+    "smoothedPrediction"
+] = "BOTH"
+
+combinedAccuracy = accuracy_score(
+    smoothedTest["state"],
+    smoothedTest["smoothedPrediction"]
+)
+
+print(f"\nCombined smoothed accuracy: {combinedAccuracy * 100:.2f}%")
+
+print(classification_report(
+    smoothedTest["state"],
+    smoothedTest["smoothedPrediction"]
+))
+
+
+"""
+# SMOOTHING PARAMETER OPTIMIZATION***********************************************8
+windows = ["30s", "60s", "120s", "180s", "300s", "600s"]
+thresholds = [0.25, 0.35, 0.5, 0.65, 0.75]
+
+sweepResults = []
+
+known = continuous["state"] != "UNKNOWN"
+
+actual = continuous.loc[known, "state"].isin(
+    ["WASHER", "BOTH"]
+)
+
+for window in windows:
+
+    scores = pd.Series(0.0, index=continuous.index)
+
+    for _, group in continuous.groupby("segment"):
+
+        rolling = (
+            group.set_index("time")["washerRaw"]
+            .rolling(window, min_periods=1)
+            .mean()
+        )
+
+        scores.loc[group.index] = rolling.to_numpy()
+
+    for threshold in thresholds:
+
+        predicted = scores.loc[known] >= threshold
+
+        accuracy = accuracy_score(actual, predicted)
+
+        falsePositives = ((~actual) & predicted).sum()
+        falseNegatives = (actual & (~predicted)).sum()
+
+        sweepResults.append({
+            "window": window,
+            "threshold": threshold,
+            "accuracy": accuracy * 100,
+            "falsePositives": falsePositives,
+            "falseNegatives": falseNegatives
+        })
+
+sweepResults = pd.DataFrame(sweepResults)
+
+print("\nSMOOTHING PARAMETER COMPARISON")
+
+print(
+    sweepResults.sort_values(
+        "accuracy", ascending=False
+    ).round(2).to_string(index=False)
+)
+"""
+
+# Confusion Matrix for Model*******************************************************************************
+"""
 labels = ["OFF", "DRYER", "WASHER", "BOTH"]
 
 matrix = confusion_matrix(
@@ -232,15 +410,15 @@ ConfusionMatrixDisplay(
 ).plot(cmap="Blues")
 
 plt.title("Laundry Detection - Confusion Matrix")
+"""
 
-
-# ACTUAL VS. PREDICTED MACHINE STATE
+# ACTUAL VS. PREDICTED MACHINE STATE****************************************************************8
 results = testData.copy()
 results["predicted"] = predictions
 
 results = results.sort_values("time")
 
-# MODEL DIAGNOSTICS
+# MODEL DIAGNOSTICS *****************************************************************************
 results["correct"] = results["state"] == results["predicted"]
 results["date"] = results["time"].dt.strftime("%Y-%m-%d")
 
@@ -274,6 +452,10 @@ for actual, predicted in [
     ("WASHER", "OFF"),
     ("OFF", "WASHER")
 ]:
+    plt.xlim(0.003, 0.008)
+    plt.xlabel("Spectral RMS")
+    plt.ylabel("Sample count")
+
     group = results[
         (results["state"] == actual) &
         (results["predicted"] == predicted)
@@ -281,9 +463,9 @@ for actual, predicted in [
 
     plt.hist(
         group["spectralRMS"],
-        bins=40,
+        bins=np.linspace(0, 0.1, 1001),
         alpha=0.4,
-        density=True,
+        density=False,
         label=f"{actual} -> {predicted}"
     )
 
@@ -292,8 +474,10 @@ plt.ylabel("Density")
 plt.title("Washer Classification Errors")
 plt.legend()
 plt.grid(alpha=0.3)
-"""
-# Map states and visualize predictions vs actual
+
+
+# Map states and visualize predictions vs actual ******************************************************************
+results["smoothed"] = smoothedTest["smoothedPrediction"]
 stateMap = {
     "OFF": 0,
     "DRYER": 1,
@@ -301,34 +485,45 @@ stateMap = {
     "BOTH": 3
 }
 
-plt.figure(figsize=(16, 6))
+for date, group in results.groupby("date"):
 
-plt.scatter(
-    results["time"],
-    results["state"].map(stateMap),
-    label="Actual",
-    s=12,
-    alpha=0.6
-)
+    plt.figure(figsize=(16, 6))
 
-plt.scatter(
-    results["time"],
-    results["predicted"].map(stateMap) + 0.15,
-    label="Predicted",
-    s=8,
-    alpha=0.6
-)
+    plt.scatter(
+        group["time"],
+        group["state"].map(stateMap),
+        label="Actual",
+        s=12,
+        alpha=0.6
+    )
 
-plt.yticks(
-    [0, 1, 2, 3],
-    ["OFF", "DRYER", "WASHER", "BOTH"]
-)
+    plt.scatter(
+        group["time"],
+        group["predicted"].map(stateMap) + 0.15,
+        label="Predicted",
+        s=8,
+        alpha=0.6
+    )
 
-plt.xlabel("Time (UTC)")
-plt.ylabel("Machine state")
-plt.title("Actual vs Predicted Machine State")
-plt.legend()
-plt.grid(alpha=0.3)
-plt.tight_layout()
+    plt.scatter(
+        group["time"],
+        group["smoothed"].map(stateMap) + 0.30,
+        label="Smoothed",
+        color="green",
+        s=8,
+        alpha=0.6
+    )
+
+    plt.yticks(
+        [0, 1, 2, 3],
+        ["OFF", "DRYER", "WASHER", "BOTH"]
+    )
+
+    plt.xlabel("Time (UTC)")
+    plt.ylabel("Machine state")
+    plt.title(f"Actual vs Predicted - {date}")
+    plt.legend()
+    plt.grid(alpha=0.3)
+    plt.tight_layout()
+
 plt.show()
-"""
