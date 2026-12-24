@@ -4,6 +4,9 @@ from pathlib import Path
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.metrics import accuracy_score
 from sklearn.metrics import classification_report
+from sklearn.metrics import precision_score
+from sklearn.metrics import recall_score
+from sklearn.metrics import f1_score
 import joblib
 from datetime import datetime
 from sklearn.metrics import confusion_matrix
@@ -13,8 +16,20 @@ import matplotlib.pyplot as plt
 
 # CONFIGURATION
 retrainModel = False
+maxDepth = 30
+minLeafSize = 1
+
+"""
+* Training contraint candidates:
+* 1: Depth: 30, leaf size: 1
+* 2: Depth 3, leaf size: 20
+* 3: Depth: 4, leaf size: 20
+* 4: Depth: 4, leaf size: 50
+* 5: Depth: 6, leaf size: 5
+* 6: Depth: 12, leaf size: 30
+"""
 # Washer rolling detection config
-washerWindow = "300s"
+washerWindow = "600s"
 washerThreshold = 0.25
 
 
@@ -195,18 +210,28 @@ y_test = testData["state"]
 
 # if no model or if retraining create new model parameters, train and save
 if retrainModel or not modelPath.exists():
-    model = DecisionTreeClassifier(
-        max_depth=10,
-        class_weight="balanced",
-        random_state=42
-    )
+    model = DecisionTreeClassifier(max_depth=maxDepth, min_samples_leaf=minLeafSize, class_weight="balanced", random_state=42)
 
     model.fit(X_train, y_train)
     # Archive existing model before overwriting
     if modelPath.exists():
+        oldModel = joblib.load(modelPath)
+        oldParams = oldModel.get_params()
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        archivePath = modelDir / f"laundryModel_{timestamp}.joblib"
+
+        archiveName = (
+            f"laundryModel"
+            f"_maxD{oldParams['max_depth']}"
+            f"_D{oldModel.get_depth()}"
+            f"_minLeaf{oldParams['min_samples_leaf']}"
+            f"_L{oldModel.get_n_leaves()}"
+            f"_{timestamp}.joblib"
+        )
+
+        archivePath = modelDir / archiveName
         archivePath.write_bytes(modelPath.read_bytes())
+
         print(f"Previous model archived: {archivePath.name}")
 
     # Save new model
@@ -214,9 +239,19 @@ if retrainModel or not modelPath.exists():
     print("New model trained and saved")
 
 else:
+    # Load existing model
     model = joblib.load(modelPath)
     print("Existing model loaded")
 
+# Model Parameters to check for overfitting
+print("\nMODEL PARAMETERS")
+print(model.get_params())
+
+print("\nMODEL STRUCTURE")
+print("Tree depth:", model.get_depth())
+print("Leaf nodes:", model.get_n_leaves())
+print("Total nodes:", model.tree_.node_count)
+print("Number of features:", model.n_features_in_)
 
 # MODEL EVALUATION******************************************************************************
 predictions = model.predict(X_test)
@@ -224,11 +259,10 @@ predictions = model.predict(X_test)
 # calculate prediction accuracy with testing data
 accuracy = accuracy_score(y_test, predictions)
 
+
 print(f"Model accuracy: {accuracy * 100:.2f}%")
 
 #print(classification_report(y_test, predictions))
-
-
 
 # INDEPENDENT MACHINE DETECTION*****************************************************************
 actualWasher = y_test.isin(["WASHER", "BOTH"])
@@ -242,6 +276,80 @@ dryerAccuracy = accuracy_score(actualDryer, predictedDryer)
 
 print(f"\nWasher detection: {washerAccuracy * 100:.2f}%")
 print(f"Dryer detection: {dryerAccuracy * 100:.2f}%")
+
+
+"""
+# MODEL CONFIGURATION PARAMETER OPTIMIZATION *************************************
+depths = [30, 20, 15, 12, 10, 8, 7, 6, 5, 4, 3, 2, 1]
+leafSizes = [1, 2, 5, 10, 20, 30, 50, 75, 100]
+
+modelSweepResults = []
+
+for depth in depths:
+    for leafSize in leafSizes:
+        # set paramaters and train model
+        sweepModel = DecisionTreeClassifier(max_depth=depth, class_weight="balanced", random_state=42, min_samples_leaf=leafSize)
+        sweepModel.fit(X_train, y_train)
+        # Get accuracy score
+        trainingAccuracy = sweepModel.score(X_train, y_train)
+        # Generate predictions
+        sweepPredictions = sweepModel.predict(X_test)
+        # Check prediction accuracy
+        validationAccuracy = accuracy_score(y_test, sweepPredictions)
+
+        #generalization gap
+        gap = trainingAccuracy - validationAccuracy
+
+        # Diagnostics
+        actualDepth = sweepModel.get_depth()
+        leafNodes = sweepModel.get_n_leaves()
+        totalNodes = sweepModel.tree_.node_count
+
+        # Individual machine state results per model
+        actualWasher = y_test.isin(["WASHER", "BOTH"])
+        actualDryer = y_test.isin(["DRYER", "BOTH"])
+
+        predictedWasher = pd.Series(sweepPredictions).isin(["WASHER", "BOTH"])
+        predictedDryer = pd.Series(sweepPredictions).isin(["DRYER", "BOTH"])
+
+        washerAccuracy = accuracy_score(actualWasher, predictedWasher)
+        dryerAccuracy = accuracy_score(actualDryer, predictedDryer)
+
+        actualBoth = y_test == "BOTH"
+        predictedBoth = sweepPredictions == "BOTH"
+        bothPrecision = precision_score(actualBoth, predictedBoth, zero_division=0)
+        bothRecall = recall_score(actualBoth, predictedBoth, zero_division=0)
+        bothF1 = f1_score(actualBoth, predictedBoth, zero_division=0)
+        #bothAccuracy = accuracy_score(actualBoth, predictedBoth)
+
+        # Add diagnostics to sweep dictionary for current depth
+        modelSweepResults.append({
+            "maxDepth": depth,
+            "actualDepth": actualDepth,
+            "minLeafSize": leafSize,
+            "trainingAccuracy": trainingAccuracy * 100,
+            "validationAccuracy": validationAccuracy * 100,
+            "gap": gap * 100,
+            "leafNodes": leafNodes,
+            "totalNodes": totalNodes,
+            "washerAccuracy": washerAccuracy * 100,
+            "dryerAccuracy": dryerAccuracy * 100,
+            "bothPrecision": bothPrecision * 100,
+            "bothRecall": bothRecall * 100,
+            "bothF1": bothF1 * 100
+        })
+
+# Convert to pandas dataframe
+modelSweepResults = pd.DataFrame(modelSweepResults)
+
+print("\nMODEL PARAMETER COMPARISON")
+
+print(
+    modelSweepResults.sort_values(
+        "validationAccuracy", ascending=False
+    ).round(2).to_string(index=False)
+)
+"""
 
 
 # TEMPORAL SMOOTHING***************************************************8
@@ -346,19 +454,91 @@ print(classification_report(
     smoothedTest["smoothedPrediction"]
 ))
 
+labels = ["OFF", "DRYER", "WASHER", "BOTH"]
+
+matrix = confusion_matrix(
+    smoothedTest["state"],
+    smoothedTest["smoothedPrediction"],
+    labels=labels
+)
+
+print(matrix)
+
+ConfusionMatrixDisplay(
+    confusion_matrix=matrix,
+    display_labels=labels
+).plot(cmap="Blues")
+
+plt.title("Smoothed Laundry Classification")
+plt.show()
+
 
 """
-# SMOOTHING PARAMETER OPTIMIZATION***********************************************8
-windows = ["30s", "60s", "120s", "180s", "300s", "600s"]
-thresholds = [0.25, 0.35, 0.5, 0.65, 0.75]
+# INVESTIGATE FALSE BOTH DETECTIONS
+dryerOnly = smoothedTest[smoothedTest["state"] == "DRYER"]
 
-sweepResults = []
+print("\nDryer-only washer detection scores:")
+
+print(
+    dryerOnly.groupby("smoothedPrediction")["washerScore"]
+    .describe()
+    .round(4)
+)
+
+bothRunning = smoothedTest[smoothedTest["state"] == "BOTH"]
+print("\navtual BOTH washer detection scores:")
+print(bothRunning.groupby("smoothedPrediction")["washerScore"]
+      .describe()
+      .round(4)
+      )
+
+dryerOnly = dryerOnly.copy()
+
+dryerOnly["date"] = dryerOnly["time"].dt.strftime("%Y-%m-%d")
+
+dryerOnly["elapsedMinutes"] = (
+    dryerOnly["time"] -
+    dryerOnly.groupby("date")["time"].transform("min")
+).dt.total_seconds() / 60
+
+dryerOnly["period"] = np.where(
+    dryerOnly["elapsedMinutes"] < 10,
+    "First 10 minutes",
+    "After 10 minutes"
+)
+
+dryerOnly["falseBoth"] = (
+    dryerOnly["smoothedPrediction"] == "BOTH"
+)
+
+print(
+    dryerOnly.groupby(["date", "period"]).agg(
+        samples=("state", "count"),
+        falseBoth=("falseBoth", "sum"),
+        rawWasherPositive=("washerRaw", "sum"),
+        meanWasherScore=("washerScore", "mean")
+    ).round(4).to_string()
+)
+"""
+
+
+"""
+# SMOOTHING PARAMETER OPTIMIZATION************************************************
+windows = ["30s", "60s", "120s", "180s", "300s", "600s", "350s", "400s", "450s", "500s"]
+thresholds = [0.15, 0.25, 0.35, 0.45, 0.5, 0.65, 0.75]
+
+windowSweepResults = []
 
 known = continuous["state"] != "UNKNOWN"
 
 actual = continuous.loc[known, "state"].isin(
     ["WASHER", "BOTH"]
 )
+
+actualStates = continuous.loc[known, "state"]
+dryerPredicted = continuous.loc[known, "dryerRaw"]
+
+actualBoth = actualStates == "BOTH"
 
 for window in windows:
 
@@ -376,6 +556,7 @@ for window in windows:
 
     for threshold in thresholds:
 
+        #Generate individual machine precision for each threshold
         predicted = scores.loc[known] >= threshold
 
         accuracy = accuracy_score(actual, predicted)
@@ -383,21 +564,42 @@ for window in windows:
         falsePositives = ((~actual) & predicted).sum()
         falseNegatives = (actual & (~predicted)).sum()
 
-        sweepResults.append({
+        # Generate combined machine precision
+        combinedPredicted = np.select(
+            [predicted & dryerPredicted, predicted, dryerPredicted],
+            [ "BOTH", "WASHER", "DRYER"],default="OFF"
+        )
+
+        combinedAccuracySweep = accuracy_score(actualStates, combinedPredicted)
+
+        predictedBoth = combinedPredicted == "BOTH"
+
+        bothPrecision = precision_score(actualBoth, predictedBoth, zero_division=0)
+
+        bothRecall = recall_score(actualBoth, predictedBoth, zero_division=0)
+
+        bothF1 = f1_score(actualBoth, predictedBoth, zero_division=0)
+
+
+        windowSweepResults.append({
             "window": window,
             "threshold": threshold,
-            "accuracy": accuracy * 100,
+            "washerAccuracy": accuracy * 100,
             "falsePositives": falsePositives,
-            "falseNegatives": falseNegatives
+            "falseNegatives": falseNegatives,
+            "combinedAccuracy": combinedAccuracySweep,
+            "bothPrecision": bothPrecision,
+            "bothRecall": bothRecall,
+            "bothF1": bothF1,
         })
 
-sweepResults = pd.DataFrame(sweepResults)
+windowSweepResults = pd.DataFrame(windowSweepResults)
 
 print("\nSMOOTHING PARAMETER COMPARISON")
 
 print(
-    sweepResults.sort_values(
-        "accuracy", ascending=False
+    windowSweepResults.sort_values(
+        "combinedAccuracy", ascending=False
     ).round(2).to_string(index=False)
 )
 """
@@ -422,6 +624,7 @@ ConfusionMatrixDisplay(
 plt.title("Laundry Detection - Confusion Matrix")
 """
 
+"""
 # ACTUAL VS. PREDICTED MACHINE STATE****************************************************************8
 results = testData.copy()
 results["predicted"] = predictions
@@ -439,7 +642,7 @@ results["smoothedCorrect"] = (
 )
 
 results["date"] = results["time"].dt.strftime("%Y-%m-%d")
-
+# TRAINING ACCURACY AT 100% PROBABLE MODEL OVERFITTING *************************************************************
 print("\nTraining accuracy:")
 print(model.score(X_train, y_train) * 100)
 
@@ -464,7 +667,9 @@ print(
     .describe()
     .round(6)
 )
+"""
 
+"""
 plt.figure(figsize=(10, 6))
 
 for actual, predicted in [
@@ -494,7 +699,9 @@ plt.title("Washer Classification Errors")
 plt.legend()
 plt.grid(alpha=0.3)
 
+"""
 
+"""
 # Map states and visualize predictions vs actual ******************************************************************
 stateMap = {
     "OFF": 0,
@@ -545,3 +752,4 @@ for date, group in results.groupby("date"):
     plt.tight_layout()
 
 plt.show()
+"""
