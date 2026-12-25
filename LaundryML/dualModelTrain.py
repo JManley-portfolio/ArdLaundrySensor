@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 
 
 # CONFIGURATION
-retrainModel = True
+retrainModel = False
 maxDepth = 30
 minLeafSize = 1
 
