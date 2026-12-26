@@ -213,6 +213,10 @@ y_test = testData["state"]
 yWasher = y_train.isin(["WASHER", "BOTH"]).astype(int)
 yDryer = y_train.isin(["DRYER", "BOTH"]).astype(int)
 
+# Same for testing data
+y_testWasher = y_test.isin(["WASHER", "BOTH"]).astype(int)
+y_testDryer = y_test.isin(["DRYER", "BOTH"]).astype(int)
+
 # if no model or if retraining create new model parameters, train and save
 if retrainModel or not (dryerModelPath.exists() and washerModelPath.exists()):
     washerModel = DecisionTreeClassifier(
@@ -261,22 +265,23 @@ print("Leaf nodes:", washerModel.get_n_leaves())
 print("Total nodes:", washerModel.tree_.node_count)
 print("Number of features:", washerModel.n_features_in_)
 
-
 # MODEL EVALUATION******************************************************************************
-"""
-# INDEPENDENT MACHINE DETECTION*****************************************************************
-actualWasher = y_test.isin(["WASHER", "BOTH"])
-actualDryer = y_test.isin(["DRYER", "BOTH"])
+washerPredictions = washerModel.predict(X_test)
+dryerPredictions = dryerModel.predict(X_test)
 
-predictedWasher = pd.Series(predictions).isin(["WASHER", "BOTH"])
-predictedDryer = pd.Series(predictions).isin(["DRYER", "BOTH"])
+washerAccuracy = accuracy_score(y_testWasher, washerPredictions)
+dryerAccuracy = accuracy_score(y_testDryer, dryerPredictions)
 
-washerAccuracy = accuracy_score(actualWasher, predictedWasher)
-dryerAccuracy = accuracy_score(actualDryer, predictedDryer)
+print(f"\nWasher model accuracy: {washerAccuracy * 100:.2f}%")
+print(f"\nDryer model accuracy: {dryerAccuracy * 100:.2f}%")
 
-print(f"\nWasher detection: {washerAccuracy * 100:.2f}%")
-print(f"Dryer detection: {dryerAccuracy * 100:.2f}%")
-"""
+print("\nClassification reports:")
+
+print("\nWasher:")
+print(classification_report(y_testWasher, washerPredictions))
+
+print("\nDryer:")
+print(classification_report(y_testDryer, dryerPredictions))
 
 """
 # MODEL CONFIGURATION PARAMETER OPTIMIZATION *************************************
@@ -351,7 +356,6 @@ print(
 )
 """
 
-"""
 # TEMPORAL SMOOTHING***************************************************8
 continuous = dataset[
     dataset["time"].dt.strftime("%Y-%m-%d").isin(testDates)
@@ -359,16 +363,11 @@ continuous = dataset[
 
 continuous = continuous.sort_values("time")
 
-continuous["rawPrediction"] = model.predict(
-    continuous[features]
+continuous["washerRaw"] = (
+    washerModel.predict(continuous[features]) == 1
 )
-
-continuous["washerRaw"] = continuous["rawPrediction"].isin(
-    ["WASHER", "BOTH"]
-)
-
-continuous["dryerRaw"] = continuous["rawPrediction"].isin(
-    ["DRYER", "BOTH"]
+continuous["dryerRaw"] = (
+    dryerModel.predict(continuous[features]) == 1
 )
 
 # Separate periods with missing sensor data
@@ -394,6 +393,7 @@ for _, group in continuous.groupby("segment"):
 continuous["washerSmoothed"] = (
     continuous["washerScore"] >= washerThreshold
 )
+
 
 # EVALUATE TEMPORAL SMOOTHING***************************************************
 smoothedTest = continuous[
@@ -421,26 +421,18 @@ print(f"Raw washer accuracy: {rawAccuracy * 100:.2f}%")
 print(f"Smoothed washer accuracy: {smoothedAccuracy * 100:.2f}%")
 
 print(f"Improvement: {(smoothedAccuracy - rawAccuracy) * 100:.2f} percentage points")
-"""
-"""
-# COMBINED SMOOTHED MACHINE STATE*********************************************************
-smoothedTest["smoothedPrediction"] = "OFF"
 
-smoothedTest.loc[
-    smoothedTest["washerSmoothed"],
-    "smoothedPrediction"
-] = "WASHER"
 
-smoothedTest.loc[
-    smoothedTest["dryerRaw"],
-    "smoothedPrediction"
-] = "DRYER"
-
-smoothedTest.loc[
-    smoothedTest["washerSmoothed"] &
-    smoothedTest["dryerRaw"],
-    "smoothedPrediction"
-] = "BOTH"
+# COMBINED SMOOTHED MACHINE STATE****************************************************************************************
+smoothedTest["smoothedPrediction"] = np.select(
+    [
+        smoothedTest["washerSmoothed"] & smoothedTest["dryerRaw"],
+        smoothedTest["washerSmoothed"],
+        smoothedTest["dryerRaw"]
+    ],
+    ["BOTH", "WASHER", "DRYER"],
+    default="OFF"
+)
 
 combinedAccuracy = accuracy_score(
     smoothedTest["state"],
@@ -471,7 +463,7 @@ ConfusionMatrixDisplay(
 
 plt.title("Smoothed Laundry Classification")
 plt.show()
-"""
+
 
 """
 # INVESTIGATE FALSE BOTH DETECTIONS
