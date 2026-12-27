@@ -89,8 +89,9 @@ nov30 = loadSpectrum("data/nov30")
 dec01 = loadSpectrum("data/dec01")
 dec02 = loadSpectrum("data/dec02")
 unknownDates = loadSpectrum("data/unknownDate")
+dec23 = loadSpectrum("data/dec23")
 
-dataset = pd.concat([nov30, dec01, dec02, unknownDates], ignore_index=True)
+dataset = pd.concat([nov30, dec01, dec02, unknownDates, dec23], ignore_index=True)
 print(f"Total samples: {len(dataset)}")
 
 print(
@@ -181,10 +182,17 @@ labelPeriod("2026-12-07 18:25:45", "2026-12-07 20:35:00", "DRYER")
 labelPeriod("2026-12-10 15:45:24", "2026-12-10 17:01:47", "DRYER")
 
 
+# Dec 23 - SIMULTANEOUS OPERATION
+labelPeriod("2026-12-23 19:30", "2026-12-23 19:50", "OFF")
+labelPeriod("2026-12-23 19:52", "2026-12-23 20:58", "BOTH")
+labelPeriod("2026-12-23 21:15", "2026-12-23 21:27", "OFF")
+labelPeriod("2026-12-23 21:29", "2026-12-23 22:38", "BOTH")
+labelPeriod("2026-12-23 22:46", "2026-12-23 23:00", "OFF")
+
 # TRAINING AND TESTING SPLIT
 labeledData = dataset[dataset["state"] != "UNKNOWN"].copy()
 
-testDates = ["2026-12-02", "2026-12-10"]
+testDates = ["2026-12-02", "2026-12-10", "2026-12-23"]
 testMask = labeledData["time"].dt.strftime("%Y-%m-%d").isin(testDates)
 
 trainData = labeledData[~testMask].copy()
@@ -446,6 +454,7 @@ print(classification_report(
     smoothedTest["smoothedPrediction"]
 ))
 
+"""
 labels = ["OFF", "DRYER", "WASHER", "BOTH"]
 
 matrix = confusion_matrix(
@@ -463,285 +472,115 @@ ConfusionMatrixDisplay(
 
 plt.title("Smoothed Laundry Classification")
 plt.show()
-
-
 """
-# INVESTIGATE FALSE BOTH DETECTIONS
-dryerOnly = smoothedTest[smoothedTest["state"] == "DRYER"]
 
-print("\nDryer-only washer detection scores:")
 
-print(
-    dryerOnly.groupby("smoothedPrediction")["washerScore"]
-    .describe()
-    .round(4)
+# SIMULTANEOUS OPERATION DIAGNOSTICS***************************************
+diagnostics = smoothedTest.copy()
+
+diagnostics["bothRaw"] = (
+    diagnostics["washerRaw"] &
+    diagnostics["dryerRaw"]
 )
 
-bothRunning = smoothedTest[smoothedTest["state"] == "BOTH"]
-print("\navtual BOTH washer detection scores:")
-print(bothRunning.groupby("smoothedPrediction")["washerScore"]
-      .describe()
-      .round(4)
-      )
+diagnostics["bothSmoothed"] = (
+    diagnostics["washerSmoothed"] &
+    diagnostics["dryerRaw"]
+)
 
-dryerOnly = dryerOnly.copy()
+diagnostics["date"] = diagnostics["time"].dt.strftime("%Y-%m-%d")
 
-dryerOnly["date"] = dryerOnly["time"].dt.strftime("%Y-%m-%d")
+columns = [
+    "washerRaw",
+    "washerSmoothed",
+    "dryerRaw",
+    "bothRaw",
+    "bothSmoothed"
+]
 
-dryerOnly["elapsedMinutes"] = (
-    dryerOnly["time"] -
-    dryerOnly.groupby("date")["time"].transform("min")
+print("\nDETECTION RATES BY ACTUAL STATE")
+print(
+    (diagnostics.groupby("state")[columns]
+     .mean() * 100).round(2).to_string()
+)
+
+print("\nDETECTION RATES BY DATE AND STATE")
+print(
+    (diagnostics.groupby(["date", "state"])[columns]
+     .mean() * 100).round(2).to_string()
+)
+
+print("\nSAMPLE COUNTS")
+print(diagnostics.groupby(["date", "state"]).size())
+
+
+
+# DEC 23 - DETECTION THROUGHOUT EACH CYCLE*********************************
+dec23Both = diagnostics[
+    (diagnostics["date"] == "2026-12-23") &
+    (diagnostics["state"] == "BOTH")
+].copy()
+
+dec23Both["run"] = np.where(
+    dec23Both["time"] <
+    pd.Timestamp("2026-12-23 21:29", tz="UTC"),
+    1,
+    2
+)
+
+dec23Both["elapsedMinutes"] = (
+    dec23Both["time"] -
+    dec23Both.groupby("run")["time"].transform("min")
 ).dt.total_seconds() / 60
 
-dryerOnly["period"] = np.where(
-    dryerOnly["elapsedMinutes"] < 10,
-    "First 10 minutes",
-    "After 10 minutes"
-)
+dec23Both["interval"] = (
+    dec23Both["elapsedMinutes"] // 10
+).astype(int) * 10
 
-dryerOnly["falseBoth"] = (
-    dryerOnly["smoothedPrediction"] == "BOTH"
-)
+print("\nDEC 23 DETECTION BY CYCLE INTERVAL")
 
 print(
-    dryerOnly.groupby(["date", "period"]).agg(
-        samples=("state", "count"),
-        falseBoth=("falseBoth", "sum"),
-        rawWasherPositive=("washerRaw", "sum"),
-        meanWasherScore=("washerScore", "mean")
-    ).round(4).to_string()
-)
-"""
-
-
-"""
-# SMOOTHING PARAMETER OPTIMIZATION************************************************
-windows = ["30s", "60s", "120s", "180s", "300s", "600s", "350s", "400s", "450s", "500s"]
-thresholds = [0.15, 0.25, 0.35, 0.45, 0.5, 0.65, 0.75]
-
-windowSweepResults = []
-
-known = continuous["state"] != "UNKNOWN"
-
-actual = continuous.loc[known, "state"].isin(
-    ["WASHER", "BOTH"]
+    (dec23Both.groupby(["run", "interval"])[columns]
+     .mean() * 100).round(2).to_string()
 )
 
-actualStates = continuous.loc[known, "state"]
-dryerPredicted = continuous.loc[known, "dryerRaw"]
-
-actualBoth = actualStates == "BOTH"
-
-for window in windows:
-
-    scores = pd.Series(0.0, index=continuous.index)
-
-    for _, group in continuous.groupby("segment"):
-
-        rolling = (
-            group.set_index("time")["washerRaw"]
-            .rolling(window, min_periods=1)
-            .mean()
-        )
-
-        scores.loc[group.index] = rolling.to_numpy()
-
-    for threshold in thresholds:
-
-        #Generate individual machine precision for each threshold
-        predicted = scores.loc[known] >= threshold
-
-        accuracy = accuracy_score(actual, predicted)
-
-        falsePositives = ((~actual) & predicted).sum()
-        falseNegatives = (actual & (~predicted)).sum()
-
-        # Generate combined machine precision
-        combinedPredicted = np.select(
-            [predicted & dryerPredicted, predicted, dryerPredicted],
-            [ "BOTH", "WASHER", "DRYER"],default="OFF"
-        )
-
-        combinedAccuracySweep = accuracy_score(actualStates, combinedPredicted)
-
-        predictedBoth = combinedPredicted == "BOTH"
-
-        bothPrecision = precision_score(actualBoth, predictedBoth, zero_division=0)
-
-        bothRecall = recall_score(actualBoth, predictedBoth, zero_division=0)
-
-        bothF1 = f1_score(actualBoth, predictedBoth, zero_division=0)
 
 
-        windowSweepResults.append({
-            "window": window,
-            "threshold": threshold,
-            "washerAccuracy": accuracy * 100,
-            "falsePositives": falsePositives,
-            "falseNegatives": falseNegatives,
-            "combinedAccuracy": combinedAccuracySweep,
-            "bothPrecision": bothPrecision,
-            "bothRecall": bothRecall,
-            "bothF1": bothF1,
-        })
+# DEC 23 - CONTINUOUS DETECTION ERRORS******************************************
+errors = diagnostics[
+    diagnostics["date"] == "2026-12-23"
+].copy().sort_values("time")
 
-windowSweepResults = pd.DataFrame(windowSweepResults)
-
-print("\nSMOOTHING PARAMETER COMPARISON")
-
-print(
-    windowSweepResults.sort_values(
-        "combinedAccuracy", ascending=False
-    ).round(2).to_string(index=False)
-)
-"""
-
-# Confusion Matrix for Model*******************************************************************************
-"""
-labels = ["OFF", "DRYER", "WASHER", "BOTH"]
-
-matrix = confusion_matrix(
-    y_test,
-    predictions,
-    labels=labels
+errors["missedWasher"] = (
+    (errors["state"] == "BOTH") &
+    ~errors["washerSmoothed"]
 )
 
-print(matrix)
-
-ConfusionMatrixDisplay(
-    confusion_matrix=matrix,
-    display_labels=labels
-).plot(cmap="Blues")
-
-plt.title("Laundry Detection - Confusion Matrix")
-"""
-
-"""
-# ACTUAL VS. PREDICTED MACHINE STATE****************************************************************8
-results = testData.copy()
-results["predicted"] = predictions
-
-results = results.sort_values("time")
-results["smoothed"] = smoothedTest["smoothedPrediction"]
-# MODEL DIAGNOSTICS ****************************************************************************
-
-results["correct"] = (
-    results["state"] == results["predicted"]
+errors["falseWasher"] = (
+    (errors["state"] == "OFF") &
+    errors["washerSmoothed"]
 )
 
-results["smoothedCorrect"] = (
-    results["state"] == results["smoothed"]
+errors["group"] = (
+    errors["missedWasher"].ne(errors["missedWasher"].shift()) |
+    errors["falseWasher"].ne(errors["falseWasher"].shift()) |
+    (errors["time"].diff() > pd.Timedelta("60s"))
+).cumsum()
+
+errorPeriods = errors[
+    errors["missedWasher"] | errors["falseWasher"]
+].groupby("group").agg(
+    start=("time", "min"),
+    end=("time", "max"),
+    state=("state", "first"),
+    samples=("state", "size"),
+    minScore=("washerScore", "min"),
+    maxScore=("washerScore", "max")
 )
 
-results["date"] = results["time"].dt.strftime("%Y-%m-%d")
-# TRAINING ACCURACY AT 100% PROBABLE MODEL OVERFITTING *************************************************************
-print("\nTraining accuracy:")
-print(model.score(X_train, y_train) * 100)
+errorPeriods["durationMinutes"] = (
+    errorPeriods["end"] - errorPeriods["start"]
+).dt.total_seconds() / 60
 
-print("\nAccuracy by date:")
-print(
-    (results.groupby("date")[
-        ["correct", "smoothedCorrect"]
-    ].mean() * 100).round(2)
-)
-
-print("\nAccuracy by date and state:")
-print(
-    (results.groupby(["date", "state"])[
-        ["correct", "smoothedCorrect"]
-    ].mean() * 100).round(2)
-)
-
-print("\nSpectral RMS by actual and RAW predicted state:")
-
-print(
-    results.groupby(["state", "predicted"])["spectralRMS"]
-    .describe()
-    .round(6)
-)
-"""
-
-"""
-plt.figure(figsize=(10, 6))
-
-for actual, predicted in [
-    ("OFF", "OFF"),
-    ("WASHER", "WASHER"),
-    ("WASHER", "OFF"),
-    ("OFF", "WASHER")
-]:
-
-    group = results[
-        (results["state"] == actual) &
-        (results["predicted"] == predicted)
-    ]
-
-    plt.hist(
-        group["spectralRMS"],
-        bins=np.linspace(0, 0.1, 1001),
-        alpha=0.4,
-        density=False,
-        label=f"{actual} -> {predicted}"
-    )
-
-plt.xlim(0.003, 0.008)
-plt.xlabel("Spectral RMS")
-plt.ylabel("Sample count")
-plt.title("Washer Classification Errors")
-plt.legend()
-plt.grid(alpha=0.3)
-
-"""
-
-"""
-# Map states and visualize predictions vs actual ******************************************************************
-stateMap = {
-    "OFF": 0,
-    "DRYER": 1,
-    "WASHER": 2,
-    "BOTH": 3
-}
-
-for date, group in results.groupby("date"):
-
-    plt.figure(figsize=(16, 6))
-
-    plt.scatter(
-        group["time"],
-        group["state"].map(stateMap),
-        label="Actual",
-        s=12,
-        alpha=0.6
-    )
-
-    plt.scatter(
-        group["time"],
-        group["predicted"].map(stateMap) + 0.15,
-        label="Predicted",
-        s=8,
-        alpha=0.6
-    )
-
-    plt.scatter(
-        group["time"],
-        group["smoothed"].map(stateMap) + 0.30,
-        label="Smoothed",
-        color="green",
-        s=8,
-        alpha=0.6
-    )
-
-    plt.yticks(
-        [0, 1, 2, 3],
-        ["OFF", "DRYER", "WASHER", "BOTH"]
-    )
-
-    plt.xlabel("Time (UTC)")
-    plt.ylabel("Machine state")
-    plt.title(f"Actual vs Predicted - {date}")
-    plt.legend()
-    plt.grid(alpha=0.3)
-    plt.tight_layout()
-
-plt.show()
-"""
+print("\nDEC 23 CONTINUOUS ERROR PERIODS")
+print(errorPeriods.round(3).to_string())
