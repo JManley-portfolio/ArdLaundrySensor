@@ -1,6 +1,7 @@
 import pandas as pd
 import numpy as np
 from pathlib import Path
+
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.metrics import accuracy_score
 from sklearn.metrics import classification_report
@@ -8,7 +9,6 @@ from sklearn.metrics import precision_score
 from sklearn.metrics import recall_score
 from sklearn.metrics import f1_score
 import joblib
-from datetime import datetime
 from sklearn.metrics import confusion_matrix
 from sklearn.metrics import ConfusionMatrixDisplay
 import matplotlib.pyplot as plt
@@ -402,7 +402,6 @@ continuous["washerSmoothed"] = (
     continuous["washerScore"] >= washerThreshold
 )
 
-
 # EVALUATE TEMPORAL SMOOTHING***************************************************
 smoothedTest = continuous[
     continuous["state"] != "UNKNOWN"
@@ -454,7 +453,9 @@ print(classification_report(
     smoothedTest["smoothedPrediction"]
 ))
 
+
 """
+# CONFUSION MATRIX FOR BOTH MODELS*********************************************
 labels = ["OFF", "DRYER", "WASHER", "BOTH"]
 
 matrix = confusion_matrix(
@@ -512,75 +513,3 @@ print(
 
 print("\nSAMPLE COUNTS")
 print(diagnostics.groupby(["date", "state"]).size())
-
-
-
-# DEC 23 - DETECTION THROUGHOUT EACH CYCLE*********************************
-dec23Both = diagnostics[
-    (diagnostics["date"] == "2026-12-23") &
-    (diagnostics["state"] == "BOTH")
-].copy()
-
-dec23Both["run"] = np.where(
-    dec23Both["time"] <
-    pd.Timestamp("2026-12-23 21:29", tz="UTC"),
-    1,
-    2
-)
-
-dec23Both["elapsedMinutes"] = (
-    dec23Both["time"] -
-    dec23Both.groupby("run")["time"].transform("min")
-).dt.total_seconds() / 60
-
-dec23Both["interval"] = (
-    dec23Both["elapsedMinutes"] // 10
-).astype(int) * 10
-
-print("\nDEC 23 DETECTION BY CYCLE INTERVAL")
-
-print(
-    (dec23Both.groupby(["run", "interval"])[columns]
-     .mean() * 100).round(2).to_string()
-)
-
-
-
-# DEC 23 - CONTINUOUS DETECTION ERRORS******************************************
-errors = diagnostics[
-    diagnostics["date"] == "2026-12-23"
-].copy().sort_values("time")
-
-errors["missedWasher"] = (
-    (errors["state"] == "BOTH") &
-    ~errors["washerSmoothed"]
-)
-
-errors["falseWasher"] = (
-    (errors["state"] == "OFF") &
-    errors["washerSmoothed"]
-)
-
-errors["group"] = (
-    errors["missedWasher"].ne(errors["missedWasher"].shift()) |
-    errors["falseWasher"].ne(errors["falseWasher"].shift()) |
-    (errors["time"].diff() > pd.Timedelta("60s"))
-).cumsum()
-
-errorPeriods = errors[
-    errors["missedWasher"] | errors["falseWasher"]
-].groupby("group").agg(
-    start=("time", "min"),
-    end=("time", "max"),
-    state=("state", "first"),
-    samples=("state", "size"),
-    minScore=("washerScore", "min"),
-    maxScore=("washerScore", "max")
-)
-
-errorPeriods["durationMinutes"] = (
-    errorPeriods["end"] - errorPeriods["start"]
-).dt.total_seconds() / 60
-
-print("\nDEC 23 CONTINUOUS ERROR PERIODS")
-print(errorPeriods.round(3).to_string())
